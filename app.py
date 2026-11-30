@@ -1,6 +1,8 @@
 import os
-import eventlet
-eventlet.monkey_patch()  # ต้องอยู่บรรทัดแรกสุด ไม่งั้นการดึง tile จากเน็ตจะบล็อกทั้งเซิร์ฟเวอร์
+import os
+if not os.environ.get("VERCEL"):
+    import eventlet
+    eventlet.monkey_patch()  # ต้องอยู่บรรทัดแรกสุด ไม่งั้นการดึง tile จากเน็ตจะบล็อกทั้งเซิร์ฟเวอร์
 
 """
 Rescue Command Console - สถานีแม่ (BASE) สำหรับ Raspberry Pi 5 / macOS
@@ -31,7 +33,7 @@ app.config["SECRET_KEY"] = "rescue-console-secret"
 # ปิดแคชเทมเพลต/ไฟล์สแตติก เพื่อให้แก้ index.html หรือ style.css แล้วเห็นผลทันทีตอนรีเฟรช
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
-socketio = SocketIO(app, cors_allowed_origins="*")
+socketio = SocketIO(app, async_mode='threading' if os.environ.get('VERCEL') else None, cors_allowed_origins="*")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(BASE_DIR, "state.json")
