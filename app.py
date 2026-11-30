@@ -506,6 +506,28 @@ def toggle_demo_process():
     _demo_proc = subprocess.Popen([sys.executable, "lora_gateway.py", "--demo"])
     return {"running": True}
 
+
+@app.route("/api/demo/clear", methods=["POST", "DELETE"])
+def clear_demo_units():
+    for g_name in ("users", "units", "state", "USERS", "UNITS", "STATE"):
+        obj = globals().get(g_name)
+        if isinstance(obj, dict):
+            if g_name.lower() == "state":
+                for k in ("users", "units", "events", "logs"):
+                    if isinstance(obj.get(k), dict):
+                        obj[k].clear()
+                    elif isinstance(obj.get(k), list):
+                        obj[k].clear()
+            else:
+                obj.clear()
+    for path in ("/tmp/state.json", "state.json"):
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+    return {"ok": True}
+
 if __name__ == "__main__":
     print("Rescue Command Console -> http://localhost:5000")
     socketio.run(app, host="0.0.0.0", port=5000, debug=False, allow_unsafe_werkzeug=True)

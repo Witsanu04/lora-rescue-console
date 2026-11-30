@@ -1283,7 +1283,7 @@ $('compassBtn').addEventListener('click', () => {
 /* =========================================================================
    เชื่อมต่อเซิร์ฟเวอร์
    ========================================================================= */
-const socket = io();
+const socket = (window.location.hostname.includes('vercel.app') ? { on:()=>{}, emit:()=>{}, connect:()=>{}, disconnect:()=>{} } : io)();
 const linkPill = $('serverLink');
 
 socket.on('connect',    () => { linkPill.textContent = 'เชื่อมต่อแล้ว'; linkPill.className = 'link-pill up'; });
@@ -1542,17 +1542,24 @@ upsertUnit = function(u) {
 let quickDemoTimer = null;
 let demoUnitsState = [];
 
-function toggleQuickDemo() {
+async function toggleQuickDemo() {
   const btn = document.getElementById('demoToggleBtn');
   if (quickDemoTimer) {
     clearInterval(quickDemoTimer);
     quickDemoTimer = null;
     btn.classList.remove('active');
     btn.innerHTML = '▶ DEMO';
-    ['BASE', 'RX1', 'RX2'].forEach(id => {
-      if (typeof delUnit === 'function') delUnit(id);
-      fetch(`/api/users/${id}`, { method: 'DELETE' }).catch(() => {});
-    });
+
+    // 1. สั่งล้างข้อมูลฝั่ง Server ทั้งหมด
+    await fetch('/api/demo/clear', { method: 'POST' }).catch(() => {});
+    for (const id of ['BASE', 'RX1', 'RX2']) {
+      await fetch(`/api/users/${id}`, { method: 'DELETE' }).catch(() => {});
+      if (typeof delUnit === 'function') {
+        try { delUnit(id); } catch (e) {}
+      }
+    }
+    // 2. กดปุ่มลบ (.del-btn) ที่ค้างอยู่ในรายการด้านขวาให้หายเกลี้ยงทันที
+    document.querySelectorAll('.del-btn').forEach(b => b.click());
     return;
   }
 
@@ -1569,6 +1576,7 @@ function toggleQuickDemo() {
   ];
 
   const tickDemo = () => {
+    if (!quickDemoTimer) return;
     const basePkt = {
       user_id: 'BASE', name: 'Rescue Base Station', role: 'control',
       vehicle: 'ground', link: 'lora', lat: baseLat, lon: baseLon,
@@ -1604,8 +1612,8 @@ function toggleQuickDemo() {
     });
   };
 
-  tickDemo();
   quickDemoTimer = setInterval(tickDemo, 2000);
+  tickDemo();
 }
 
 </script>
