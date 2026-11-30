@@ -1,6 +1,4 @@
 import os
-if os.environ.get("VERCEL"):
-    os.chdir("/tmp")
 import eventlet
 eventlet.monkey_patch()  # ต้องอยู่บรรทัดแรกสุด ไม่งั้นการดึง tile จากเน็ตจะบล็อกทั้งเซิร์ฟเวอร์
 
