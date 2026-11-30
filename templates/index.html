@@ -617,6 +617,7 @@ function unitPopup(u) {
 }
 
 function removeUnit(id) {
+  if (window.quickDemoTimer && ['BASE', 'RX1', 'RX2'].includes(id)) return;
   delete units[id]; delete seenAt[id]; delete iconCache[id];
   if (markers[id]) { map.removeLayer(markers[id]); delete markers[id]; }
   if (tracks[id])  { map.removeLayer(tracks[id]);  delete tracks[id]; }
