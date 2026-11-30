@@ -1538,9 +1538,37 @@ upsertUnit = function(u) {
   checkGeofence();
 };
 
-// --- Quick Demo Toggle (Vercel & Local Compatible) ---
+// --- Quick Demo Toggle (Direct Render + API Sync) ---
 let quickDemoTimer = null;
 let demoUnitsState = [];
+
+function applyDemoPacketToUI(pkt) {
+  // 1. เรียกฟังก์ชันอัปเดตหมุดของหน้าเว็บโดยตรง (รองรับทุกชื่อฟังก์ชันที่หน้าเว็บใช้อยู่)
+  if (typeof upsertUnit === 'function') {
+    upsertUnit(pkt);
+  } else if (typeof updateUnit === 'function') {
+    updateUnit(pkt);
+  } else if (typeof handleLocation === 'function') {
+    handleLocation(pkt);
+  } else if (typeof onLocationUpdate === 'function') {
+    onLocationUpdate(pkt);
+  }
+
+  // 2. ส่งเข้า Backend API ควบคู่ไปด้วย (สำหรับโหมด Local และดึง State)
+  fetch('/api/location', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pkt)
+  })
+  .then(r => r.json())
+  .then(res => {
+    // ถ้า Backend ตอบกลับ state หรือ user กลับมา ให้สั่งรีเฟรชหน้าจอทันที
+    if (typeof fetchState === 'function') fetchState();
+    else if (typeof loadState === 'function') loadState();
+    else if (typeof pollState === 'function') pollState();
+  })
+  .catch(() => {});
+}
 
 async function toggleQuickDemo() {
   const btn = document.getElementById('demoToggleBtn');
@@ -1550,16 +1578,18 @@ async function toggleQuickDemo() {
     btn.classList.remove('active');
     btn.innerHTML = '▶ DEMO';
 
-    // 1. สั่งล้างข้อมูลฝั่ง Server ทั้งหมด
     await fetch('/api/demo/clear', { method: 'POST' }).catch(() => {});
     for (const id of ['BASE', 'RX1', 'RX2']) {
       await fetch(`/api/users/${id}`, { method: 'DELETE' }).catch(() => {});
       if (typeof delUnit === 'function') {
         try { delUnit(id); } catch (e) {}
       }
+      if (typeof removeUnit === 'function') {
+        try { removeUnit(id); } catch (e) {}
+      }
     }
-    // 2. กดปุ่มลบ (.del-btn) ที่ค้างอยู่ในรายการด้านขวาให้หายเกลี้ยงทันที
-    document.querySelectorAll('.del-btn').forEach(b => b.click());
+    document.querySelectorAll('.del-btn, [onclick*="delUnit"], [onclick*="removeUnit"]').forEach(b => b.click());
+    if (typeof fetchState === 'function') fetchState();
     return;
   }
 
@@ -1577,15 +1607,13 @@ async function toggleQuickDemo() {
 
   const tickDemo = () => {
     if (!quickDemoTimer) return;
+    const nowIso = new Date().toISOString();
     const basePkt = {
-      user_id: 'BASE', name: 'Rescue Base Station', role: 'control',
+      user_id: 'BASE', id: 'BASE', name: 'Rescue Base Station', role: 'control',
       vehicle: 'ground', link: 'lora', lat: baseLat, lon: baseLon,
-      alt: 15.0, accuracy: 5.0, battery: 100, sats: 10
+      alt: 15.0, accuracy: 5.0, battery: 100, sats: 10, online: true, last_seen: nowIso
     };
-    fetch('/api/location', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(basePkt)
-    }).catch(() => {});
+    applyDemoPacketToUI(basePkt);
 
     demoUnitsState.forEach(u => {
       u.hdg = (u.hdg + (Math.random() * 40 - 20) + 360) % 360;
@@ -1599,16 +1627,13 @@ async function toggleQuickDemo() {
       const rssi = Math.round(-75 - d / 90 + (Math.random() * 6 - 3));
 
       const pkt = {
-        user_id: u.id, name: `Unit ${u.id}`, role: 'field', link: 'lora',
+        user_id: u.id, id: u.id, name: `Unit ${u.id}`, role: 'field', link: 'lora',
         lat: Number(u.lat.toFixed(6)), lon: Number(u.lon.toFixed(6)),
         alt: 20.0, heading: Math.round(u.hdg), speed: 1.2,
         battery: Math.round(u.bat), sats: 9, rssi: rssi, snr: 7.5,
-        sos: false, seq: u.seq
+        sos: false, seq: u.seq, online: true, last_seen: nowIso
       };
-      fetch('/api/location', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(pkt)
-      }).catch(() => {});
+      applyDemoPacketToUI(pkt);
     });
   };
 
