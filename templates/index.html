@@ -1538,55 +1538,51 @@ upsertUnit = function(u) {
   checkGeofence();
 };
 
-// --- Quick Demo Toggle (Exact UI Functions: upsertUnit / removeUnit / render) ---
-let quickDemoTimer = null;
-let demoUnitsState = [];
+// --- Quick Demo Toggle (Clean & Direct) ---
+window.quickDemoTimer = null;
+window.demoUnitsState = [];
 
-async function toggleQuickDemo() {
+window.toggleQuickDemo = function() {
   const btn = document.getElementById('demoToggleBtn');
-  if (quickDemoTimer) {
-    clearInterval(quickDemoTimer);
-    quickDemoTimer = null;
-    btn.classList.remove('active');
-    btn.innerHTML = '▶ DEMO';
-
-    // ลบหมุดและข้อมูลออกจากหน้าจอทันทีด้วย removeUnit + render
-    for (const id of ['BASE', 'RX1', 'RX2']) {
-      if (typeof removeUnit === 'function') {
-        try { removeUnit(id); } catch (e) {}
-      }
-      fetch(`/api/users/${id}`, { method: 'DELETE' }).catch(() => {});
+  if (window.quickDemoTimer) {
+    clearInterval(window.quickDemoTimer);
+    window.quickDemoTimer = null;
+    if (btn) {
+      btn.classList.remove('active');
+      btn.innerHTML = '▶ DEMO';
     }
-    await fetch('/api/demo/clear', { method: 'POST' }).catch(() => {});
-    if (typeof render === 'function') render();
+    ['BASE', 'RX1', 'RX2'].forEach(id => {
+      if (typeof removeUnit === 'function') removeUnit(id);
+      fetch(`/api/users/${id}`, { method: 'DELETE' }).catch(() => {});
+    });
+    fetch('/api/demo/clear', { method: 'POST' }).catch(() => {});
     return;
   }
 
-  btn.classList.add('active');
-  btn.innerHTML = '⏹ STOP DEMO';
+  if (btn) {
+    btn.classList.add('active');
+    btn.innerHTML = '⏹ STOP DEMO';
+  }
 
-  const c = map.getCenter();
+  const c = (typeof map !== 'undefined' && map.getCenter) ? map.getCenter() : { lat: 14.065, lng: 100.642 };
   const baseLat = c.lat;
   const baseLon = c.lng;
 
-  demoUnitsState = [
+  window.demoUnitsState = [
     { id: 'RX1', lat: baseLat + 0.0025, lon: baseLon + 0.0025, hdg: 45, bat: 95, seq: 0 },
     { id: 'RX2', lat: baseLat - 0.0038, lon: baseLon + 0.0042, hdg: 210, bat: 88, seq: 0 }
   ];
 
   const tickDemo = () => {
-    if (!quickDemoTimer) return;
-    const nowSec = Date.now() / 1000;
-
+    if (!window.quickDemoTimer) return;
     const basePkt = {
-      user_id: 'BASE', id: 'BASE', name: 'Rescue Base Station', role: 'control',
+      user_id: 'BASE', name: 'Rescue Base Station', role: 'control',
       vehicle: 'ground', link: 'lora', lat: baseLat, lon: baseLon,
-      alt: 15.0, accuracy: 5.0, battery: 100, sats: 10, online: true, ts: nowSec
+      alt: 15.0, accuracy: 5.0, battery: 100, sats: 10
     };
 
-    const packets = [basePkt];
-
-    demoUnitsState.forEach(u => {
+    const pkts = [basePkt];
+    window.demoUnitsState.forEach(u => {
       u.hdg = (u.hdg + (Math.random() * 40 - 20) + 360) % 360;
       const step = 0.00014;
       u.lat += Math.cos(u.hdg * Math.PI / 180) * step;
@@ -1597,33 +1593,28 @@ async function toggleQuickDemo() {
       const d = Math.hypot(u.lat - baseLat, u.lon - baseLon) * 111000;
       const rssi = Math.round(-75 - d / 90 + (Math.random() * 6 - 3));
 
-      packets.push({
-        user_id: u.id, id: u.id, name: `Unit ${u.id}`, role: 'field', link: 'lora',
+      pkts.push({
+        user_id: u.id, name: `Unit ${u.id}`, role: 'field', link: 'lora',
         lat: Number(u.lat.toFixed(6)), lon: Number(u.lon.toFixed(6)),
         alt: 20.0, heading: Math.round(u.hdg), speed: 1.2,
         battery: Math.round(u.bat), sats: 9, rssi: rssi, snr: 7.5,
-        sos: false, seq: u.seq, online: true, ts: nowSec
+        sos: false, seq: u.seq
       });
     });
 
-    packets.forEach(pkt => {
-      if (typeof upsertUnit === 'function') {
-        try { upsertUnit(pkt); } catch (e) {}
-      }
+    pkts.forEach(pkt => {
+      if (typeof upsertUnit === 'function') upsertUnit(pkt);
       fetch('/api/location', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(pkt)
       }).catch(() => {});
     });
-
-    // สั่งวาดแผนที่ เรดาร์ และแถบรายการด้านขวาใหม่ทันที
     if (typeof render === 'function') render();
   };
 
-  quickDemoTimer = setInterval(tickDemo, 2000);
+  window.quickDemoTimer = setInterval(tickDemo, 2000);
   tickDemo();
-}
+};
 
 </script>
 </body>
