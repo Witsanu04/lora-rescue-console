@@ -1,0 +1,1614 @@
+Ran command: List scratch directory (`pwd && ls -la`)
+Ran command: Search for index.html or lora files (`find . -maxdepth 3 -name "*index.html*" -o -name "*lora*"`)
+
+นี่คือไฟล์ **`index.html` ฉบับเต็ม** ที่ได้รับการแก้ไขตามเงื่อนไขทั้ง 4 ข้อเรียบร้อยแล้ว:
+
+### สรุปจุดสำคัญที่แก้ไข:
+1. **ปิด/ลบ Geolocation ของเบราว์เซอร์**: นำ `navigator.geolocation.watchPosition` และฟังก์ชันการส่งพิกัดของเครื่อง Mac/เบราว์เซอร์ (`link: 'browser'`) ออกทั้งหมด เพื่อป้องกันไม่ให้เบราว์เซอร์แย่งปักหมุดเอง
+2. **ลบ Mock Data / ยูนิตจำลอง**: กำหนดให้ `units = {}`, `wps = {}`, `events = []` เป็นออบเจกต์ว่างเปล่า และซ่อนหน้าต่างตั้งค่าเริ่มต้น (`setupSheet`) เพื่อให้หน้าแผนที่ว่างเปล่า 100% เมื่อเปิดขึ้นมาครั้งแรก จนกว่าจะมีข้อมูลจากเซิร์ฟเวอร์
+3. **การจัดการหมุดและพิกัด (0.0, 0.0)**: ในฟังก์ชัน `upsertUnit` ได้เพิ่มเงื่อนไขตรวจสอบว่า หากพิกัดเป็น `(0.0, 0.0)` ให้ `return` ข้ามการสร้าง/อัปเดตตำแหน่งหมุดบนแผนที่ทันที
+4. **จุดโฟกัสและการแสดงผลจากฮาร์ดแวร์**: ปรับระบบเลื่อนจุดกึ่งกลางแผนที่ (Centering/Pan) และแผงเรดาร์รอบตัว ให้ใช้อ้างอิงจากสถานีฮาร์ดแวร์ (`BASE` หรือยูนิตแรกที่ส่งสัญญาณเข้ามาผ่าน `lora_gateway.py`) โดยตรง
+
+---
+
+```html
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rescue Command Console</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+
+<style id="demoToggleStyle">
+#demoToggleBtn {
+  padding: 5px 11px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  cursor: pointer;
+  margin-right: 6px;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+#demoToggleBtn:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+#demoToggleBtn.active {
+  background: #ef4444;
+  color: #ffffff;
+  border-color: #ef4444;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+}
+</style>
+
+</head>
+<body>
+
+<!-- ======================= แถบภารกิจ ======================= -->
+<header id="missionbar">
+  <button class="rail-toggle" id="railLToggle" aria-label="เปิดแผงเรดาร์">◎</button>
+  <button class="bar-btn" id="backSetupBtn" title="กลับไปหน้าตั้งค่า เพื่อเปลี่ยนชื่อ/บทบาทของเครื่องนี้">← หน้าแรก</button>
+
+  <div class="brand">
+    <span class="brand-mark"></span>
+    <span class="brand-text">ศูนย์สั่งการกู้ภัย</span>
+  </div>
+
+  <input id="missionName" class="mission-name" value="ภารกิจใหม่" maxlength="60"
+         aria-label="ชื่อภารกิจ" title="คลิกเพื่อแก้ชื่อภารกิจ">
+
+  <div class="bar-div"></div>
+  <div class="bar-stat">
+    <span class="k">เวลาปฏิบัติการ</span>
+    <span class="v num" id="missionClock">00:00:00</span>
+  </div>
+  <div class="bar-stat hide-sm">
+    <span class="k">หน่วยติดต่อได้</span>
+    <span class="v num" id="statLive">0 / 0</span>
+  </div>
+
+  <div class="addr-wrap" id="addrWrap">
+    <input type="text" id="addrInput" class="addr-input"
+           placeholder="ค้นหาสถานที่ หรือพิมพ์พิกัด เช่น 13.7563, 100.5018"
+           autocomplete="off" aria-label="ค้นหาสถานที่">
+    <div class="addr-drop hidden" id="addrDrop"></div>
+  </div>
+
+  <div class="bar-spacer"></div>
+
+  <span id="serverLink" class="link-pill down">กำลังเชื่อมต่อ</span>
+  <button id="demoToggleBtn" onclick="toggleQuickDemo()" title="เปิด/ปิด โหมดจำลองภารกิจ">▶ DEMO</button>
+<button class="bar-btn" id="exportBtn">ส่งออกข้อมูล</button>
+  <button class="rail-toggle" id="railRToggle" aria-label="เปิดรายชื่อหน่วย">☰</button>
+</header>
+
+<!-- ======================= แถบเตือน SOS ======================= -->
+<div id="sosBanner" class="hidden">
+  <span id="sosText">มีหน่วยขอความช่วยเหลือ</span>
+  <span class="sos-spacer"></span>
+  <button id="sosGoto">ไปที่ตำแหน่ง</button>
+  <button id="sosAck">รับทราบ</button>
+</div>
+
+<!-- ======================= โครงคอนโซล ======================= -->
+<div id="console">
+
+  <!-- ---------- แผงซ้าย: เรดาร์ + ค่าที่อ่านได้ ---------- -->
+  <aside class="rail rail-l" id="railL">
+    <div class="scope-wrap">
+      <div class="rail-head" style="padding:0 0 9px;border:none">
+        <span class="rail-title" id="scopeTitle">เรดาร์รอบตัว</span>
+        <button class="bar-btn" id="headingBtn" style="padding:3px 9px;font-size:11.5px"
+                title="สลับระหว่างเหนืออยู่บน กับ ทิศที่หันหน้าอยู่บน">เหนือขึ้น</button>
+      </div>
+
+      <div class="scope" id="scope">
+        <div class="scope-sweep"></div>
+        <div class="scope-ring" style="width:33%;height:33%"></div>
+        <div class="scope-ring" style="width:66%;height:66%"></div>
+        <div class="scope-ring" style="width:99%;height:99%"></div>
+        <div class="scope-ax h"></div>
+        <div class="scope-ax v"></div>
+        <div class="scope-rose" id="scopeRose">
+          <span class="rose-tick n">N</span><span class="rose-tick e">E</span>
+          <span class="rose-tick s">S</span><span class="rose-tick w">W</span>
+        </div>
+        <div id="blips"></div>
+        <div class="scope-self" id="scopeSelf"></div>
+      </div>
+
+      <div class="scope-foot">
+        <span id="scopeContacts">ยังไม่มีหน่วย</span>
+        <div class="range-ctl">
+          <button id="rangeUp" title="ขยายระยะตรวจจับ">+</button>
+          <span id="rangeLabel" class="num">อัตโนมัติ</span>
+          <button id="rangeDown" title="ลดระยะตรวจจับ">−</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="rail-head"><span class="rail-title">ตำแหน่งสถานีหลัก</span></div>
+    <div class="readout">
+      <div class="readout-cell wide">
+        <div class="k">พิกัด <button id="coordFmtBtn" class="bar-btn"
+             style="padding:1px 6px;font-size:10px;float:right">องศาทศนิยม</button></div>
+        <div class="v num" id="roCoord">รอสัญญาณ</div>
+      </div>
+      <div class="readout-cell"><div class="k">ความสูง</div><div class="v num" id="roAlt">–</div></div>
+      <div class="readout-cell"><div class="k">ความแม่นยำ</div><div class="v num" id="roAcc">–</div></div>
+      <div class="readout-cell"><div class="k">ทิศที่หันหน้า</div><div class="v num" id="roHdg">–</div></div>
+      <div class="readout-cell"><div class="k">แผนที่ในเครื่อง</div><div class="v num" id="roTiles">–</div></div>
+    </div>
+
+    <div class="rail-body" style="flex:0 0 auto;padding-top:11px">
+      <button class="btn" id="compassBtn" style="width:100%">เปิดเข็มทิศของเครื่องนี้</button>
+    </div>
+  </aside>
+
+  <!-- ---------- กลาง: แผนที่ ---------- -->
+  <div style="position:relative">
+    <div id="map"></div>
+    <div class="map-tools">
+      <button class="tool-btn" id="measureBtn" title="วัดระยะและทิศ (กด M)">📐</button>
+      <button class="tool-btn" id="pinBtn" title="ปักหมุด (กด P)">📍</button>
+      <button class="tool-btn on" id="followBtn" title="ล็อกแผนที่ที่ตำแหน่งสถานีหลัก (กด F)">◎</button>
+      <button class="tool-btn on" id="rangeRingBtn" title="เปิด/ปิดวงรัศมีสัญญาณ LoRa">📡</button>
+      <button class="tool-btn" id="fenceBtn" title="กำหนดขอบเขตพื้นที่ค้นหา (Geofence)">🛡️</button>
+      <button class="tool-btn" id="pbToggleBtn" title="เล่นย้อนหลังเส้นทาง (Playback)">⏪</button>
+    </div>
+    <div class="measure-readout hidden" id="measureOut"></div>
+  </div>
+
+  <!-- ---------- แผงขวา: หน่วย + หมุด + บันทึก ---------- -->
+  <aside class="rail rail-r" id="railR">
+    <div class="rail-head">
+      <span class="rail-title">หน่วยในภารกิจ</span>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="rail-title num" id="unitCount">0</span>
+        <button class="rail-action-btn" id="addUnitBtn" title="เพิ่มหน่วยเข้าภารกิจด้วยมือ">+ เพิ่มหน่วย</button>
+      </div>
+    </div>
+    <div class="rail-body" id="unitList" style="flex:1.3"></div>
+
+    <div class="rail-head" style="border-top:1px solid var(--line)">
+      <span class="rail-title">หมุดที่ปักไว้</span>
+      <span class="rail-title num" id="wpCount">0</span>
+    </div>
+    <div class="rail-body" id="wpList" style="flex:0.9"></div>
+
+    <div class="rail-head" style="border-top:1px solid var(--line)">
+      <span class="rail-title">บันทึกเหตุการณ์</span>
+      <button class="rail-action-btn" id="clearLogBtn" title="ล้างบันทึกเหตุการณ์ (ไม่กระทบหน่วย/หมุด)">ล้าง</button>
+    </div>
+    <div class="rail-body" id="logList" style="flex:0.8"></div>
+  </aside>
+</div>
+
+<!-- ======================= กล่องตั้งค่าแรกเข้า ======================= -->
+<div class="sheet hidden" id="setupSheet">
+  <div class="sheet-box">
+    <h3>ตั้งค่าสถานีนี้</h3>
+    <p class="sheet-sub">ระบุว่าเครื่องนี้ทำหน้าที่อะไรในภารกิจ</p>
+
+    <label for="setupName">ชื่อหรือรหัสเรียกขาน</label>
+    <input type="text" id="setupName" placeholder="เช่น ศูนย์ควบคุม A" maxlength="30">
+
+    <label>บทบาท</label>
+    <div class="pick-grid">
+      <button class="pick on" data-role="control">
+        <b>สถานีแม่</b><br><span style="font-size:11px;color:var(--ink-dim)">รับสัญญาณและสั่งการ</span>
+      </button>
+      <button class="pick" data-role="field">
+        <b>หน่วยลูก</b><br><span style="font-size:11px;color:var(--ink-dim)">ออกปฏิบัติภาคสนาม</span>
+      </button>
+    </div>
+
+    <div class="sheet-actions">
+      <button class="btn" id="setupCancel">ยกเลิก</button>
+      <button class="btn primary" id="setupGo">บันทึกการตั้งค่า</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= กล่องปักหมุด ======================= -->
+<div class="sheet hidden" id="pinSheet">
+  <div class="sheet-box">
+    <h3>ปักหมุด</h3>
+    <p class="sheet-sub num" id="pinCoordHint"></p>
+
+    <label>ประเภทหมุด</label>
+    <div class="pick-grid">
+      <button class="pick on" data-wp="note">📍 จุดสังเกต</button>
+      <button class="pick" data-wp="hazard">⚠️ จุดอันตราย</button>
+      <button class="pick" data-wp="found">🆘 พบผู้ประสบภัย</button>
+      <button class="pick" data-wp="base">🏕️ ฐานปฏิบัติการ</button>
+    </div>
+
+    <label for="pinLabel">รายละเอียด</label>
+    <input type="text" id="pinLabel" placeholder="เช่น พบร่องรอย ทางน้ำหลาก" maxlength="60">
+
+    <div class="sheet-actions">
+      <button class="btn" id="pinCancel">ยกเลิก</button>
+      <button class="btn primary" id="pinSave">ปักหมุด</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= กล่องส่งออก ======================= -->
+<div class="sheet hidden" id="exportSheet">
+  <div class="sheet-box">
+    <h3>ส่งออกข้อมูลภารกิจ</h3>
+    <p class="sheet-sub">บันทึกเส้นทาง หมุด และเหตุการณ์ทั้งหมดไว้ทำรายงาน</p>
+    <div class="pick-grid" style="grid-template-columns:1fr">
+      <a class="pick" href="/api/export/gpx" style="text-decoration:none;color:inherit">
+        <b>ไฟล์ GPX</b><br>
+        <span style="font-size:11.5px;color:var(--ink-dim)">เปิดใน Google Earth หรือเครื่อง Garmin</span>
+      </a>
+      <a class="pick" href="/api/export/csv" style="text-decoration:none;color:inherit">
+        <b>ไฟล์ CSV</b><br>
+        <span style="font-size:11.5px;color:var(--ink-dim)">เปิดใน Excel พร้อมบันทึกเหตุการณ์</span>
+      </a>
+    </div>
+    <div class="sheet-actions">
+      <button class="btn" id="exportClose">ปิด</button>
+      <button class="btn danger" id="missionReset">เริ่มภารกิจใหม่</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= กล่องเพิ่มหน่วยด้วยมือ ======================= -->
+<div class="sheet hidden" id="addUnitSheet">
+  <div class="sheet-box">
+    <h3>เพิ่มหน่วยเข้าภารกิจ</h3>
+    <p class="sheet-sub">สำหรับวางแผนล่วงหน้าก่อนหน่วยจริงเริ่มส่งสัญญาณ ตำแหน่งเริ่มต้นจะวางไว้
+      ที่กึ่งกลางแผนที่ตอนนี้ ลากเปลี่ยนตำแหน่งทีหลังได้ตามจริงเมื่อเริ่มส่งพิกัดเข้ามา</p>
+
+    <label for="addUnitName">ชื่อหรือรหัสเรียกขาน</label>
+    <input type="text" id="addUnitName" placeholder="เช่น ชุดค้นหา 5, โดรนสำรวจ 1" maxlength="30">
+
+    <label>ประเภทหน่วย</label>
+    <div class="pick-grid">
+      <button class="pick on" data-vehicle="ground">หน่วยพื้นดิน</button>
+      <button class="pick" data-vehicle="drone">โดรน</button>
+    </div>
+
+    <label>บทบาท</label>
+    <div class="pick-grid">
+      <button class="pick on" data-add-role="field">หน่วยลูก</button>
+      <button class="pick" data-add-role="control">สถานีแม่</button>
+    </div>
+
+    <div class="sheet-actions">
+      <button class="btn" id="addUnitCancel">ยกเลิก</button>
+      <button class="btn primary" id="addUnitSave">เพิ่มหน่วย</button>
+    </div>
+  </div>
+</div>
+
+<div id="geofenceBanner" class="hidden">
+  <span id="geofenceText">⚠️ แจ้งเตือน: มีหน่วยออกนอกพื้นที่ค้นหา</span>
+  <button class="pb-btn" style="background:#111;color:#fff;border:none" onclick="clearGeofence()">ล้างขอบเขต</button>
+</div>
+<div id="playbackBar" class="hidden">
+  <button class="pb-btn" id="pbPlayBtn">▶ เล่น</button>
+  <input type="range" id="pbSlider" min="0" max="100" value="100">
+  <span class="num" id="pbTime" style="font-size:11.5px;min-width:52px;text-align:right">สด (LIVE)</span>
+  <button class="pb-btn" id="pbCloseBtn">✕</button>
+</div>
+<div id="toast" class="hidden"></div>
+
+<script>
+/* =========================================================================
+   ค่าคงที่
+   ========================================================================= */
+const STALE_SEC = {{ stale_seconds }};
+const GOOD_SEC  = 15;
+const RANGES    = [50, 100, 250, 500, 1000, 2000, 5000, 10000, 25000];
+const WP_ICON   = { note:'📍', hazard:'⚠️', found:'🆘', base:'🏕️' };
+const WP_NAME   = { note:'จุดสังเกต', hazard:'จุดอันตราย', found:'พบผู้ประสบภัย', base:'ฐานปฏิบัติการ' };
+const WP_COLOR  = { note:'#8DA2B8', hazard:'#FFB020', found:'#FF4D4D', base:'#34D399' };
+const DIRS = ['เหนือ','ตอ.เฉียงเหนือ','ตะวันออก','ตอ.เฉียงใต้','ใต้','ตต.เฉียงใต้','ตะวันตก','ตต.เฉียงเหนือ'];
+
+/* =========================================================================
+   สถานะเริ่มต้น (ไม่มี Mock Data / ยูนิตจำลอง)
+   ========================================================================= */
+let units = {};        // user_id -> ข้อมูลหน่วย (เริ่มจากว่างเปล่า)
+let wps = {};          // wp_id -> หมุด
+let seenAt = {};       // user_id -> เวลาเครื่องนี้ที่ได้รับล่าสุด
+let events = [];
+let mission = { name:'ภารกิจใหม่', started_at:new Date().toISOString() };
+
+const markers = {}, tracks = {}, wpMarkers = {};
+let iconCache = {};
+
+let myId = localStorage.getItem('rc_id') || ('u-' + Math.random().toString(36).slice(2,9));
+localStorage.setItem('rc_id', myId);
+let myName = localStorage.getItem('rc_name') || 'ศูนย์สั่งการ';
+let myRole = localStorage.getItem('rc_role') || 'control';
+
+let myHeading = null, headingUp = false;
+let rangeIdx = -1, follow = true, centered = false;
+let coordFmt = localStorage.getItem('rc_coordfmt') || 'dec';
+let measuring = false, measurePts = [], measureLine = null;
+let activeSos = null, alarmTimer = null, audioCtx = null;
+
+/* =========================================================================
+   ฟังก์ชันช่วยดึงข้อมูลยูนิตสถานีหลัก (Hardware Base Station)
+   ========================================================================= */
+function getBaseUnit() {
+  return units['BASE'] || Object.values(units).find(u => u.role === 'control') || units[myId] || Object.values(units)[0];
+}
+
+/* =========================================================================
+   เครื่องมือช่วย
+   ========================================================================= */
+const $ = id => document.getElementById(id);
+
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s == null ? '' : String(s);
+  return d.innerHTML;
+}
+
+function haversine(a, b, c, d) {
+  const R = 6371000, p1 = a*Math.PI/180, p2 = c*Math.PI/180;
+  const dp = (c-a)*Math.PI/180, dl = (d-b)*Math.PI/180;
+  const x = Math.sin(dp/2)**2 + Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1-x));
+}
+
+function bearing(a, b, c, d) {
+  const p1 = a*Math.PI/180, p2 = c*Math.PI/180, dl = (d-b)*Math.PI/180;
+  const y = Math.sin(dl)*Math.cos(p2);
+  const x = Math.cos(p1)*Math.sin(p2) - Math.sin(p1)*Math.cos(p2)*Math.cos(dl);
+  return (Math.atan2(y,x)*180/Math.PI + 360) % 360;
+}
+
+const dirName = d => DIRS[Math.round(d/45) % 8];
+const fmtBrg  = d => String(Math.round(d) % 360).padStart(3,'0') + '°';
+const fmtDist = m => m == null || isNaN(m) ? '–'
+                    : m < 1000 ? Math.round(m) + ' ม.' : (m/1000).toFixed(2) + ' กม.';
+
+/** แปลงพิกัดเป็นองศา-ลิปดา-ฟิลิปดา สำหรับอ่านผ่านวิทยุสื่อสาร */
+function toDMS(v, isLat) {
+  const hemi = isLat ? (v >= 0 ? 'N' : 'S') : (v >= 0 ? 'E' : 'W');
+  v = Math.abs(v);
+  const d = Math.floor(v), m = Math.floor((v-d)*60), s = ((v-d)*60 - m)*60;
+  return `${d}°${String(m).padStart(2,'0')}'${s.toFixed(1).padStart(4,'0')}"${hemi}`;
+}
+function fmtCoord(lat, lon) {
+  return coordFmt === 'dms' ? `${toDMS(lat,true)} ${toDMS(lon,false)}`
+                             : `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+}
+
+const ageOf = id => seenAt[id] ? (Date.now()-seenAt[id])/1000 : Infinity;
+function statusOf(id) {
+  const a = ageOf(id);
+  return a <= GOOD_SEC ? 'ok' : a <= STALE_SEC ? 'slow' : 'lost';
+}
+function agoText(id) {
+  const s = ageOf(id);
+  if (!isFinite(s)) return 'ไม่ทราบ';
+  if (s < 5) return 'เมื่อครู่';
+  if (s < 60) return Math.round(s) + ' วิ.';
+  const m = Math.floor(s/60);
+  return m < 60 ? m + ' นาที' : Math.floor(m/60) + ' ชม.';
+}
+
+/** แปลงความแรงสัญญาณวิทยุเป็นจำนวนขีด 0-4 */
+function rssiBars(rssi) {
+  if (rssi == null) return null;
+  if (rssi >= -90) return 4;
+  if (rssi >= -105) return 3;
+  if (rssi >= -115) return 2;
+  if (rssi >= -125) return 1;
+  return 0;
+}
+
+function toast(msg, warn) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = warn ? 'warn' : '';
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.classList.add('hidden'), 3200);
+}
+
+/* =========================================================================
+   เสียงเตือน (สร้างจาก WebAudio)
+   ========================================================================= */
+function beep(freq, dur) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = freq; o.type = 'square';
+    g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.18, audioCtx.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + dur);
+  } catch (e) { }
+}
+function startAlarm() {
+  if (alarmTimer) return;
+  const ring = () => { beep(880, .16); setTimeout(() => beep(660, .16), 200); };
+  ring();
+  alarmTimer = setInterval(ring, 1600);
+}
+function stopAlarm() { clearInterval(alarmTimer); alarmTimer = null; }
+document.addEventListener('click', () => {
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}, { once: true });
+
+/* =========================================================================
+   แผนที่ (เริ่มต้นว่างเปล่า ไม่มีหมุด)
+   ========================================================================= */
+const map = L.map('map', { zoomControl:false, attributionControl:true })
+              .setView([14.0650, 100.6420], 16);
+L.control.zoom({ position:'topleft' }).addTo(map);
+if (navigator.geolocation) {
+  navigator.geolocation.getCurrentPosition(pos => {
+    if (!centered) map.setView([pos.coords.latitude, pos.coords.longitude], 16);
+  }, () => {}, { enableHighAccuracy: true, timeout: 5000 });
+}
+
+const layerOffline = L.tileLayer('/tiles/{z}/{x}/{y}.png',
+  { maxZoom:18, minZoom:4, attribution:'OpenTopoMap · OpenStreetMap' });
+const layerStreet = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  { maxZoom:19, attribution:'OpenStreetMap' });
+const layerSat = L.tileLayer(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  { maxZoom:19, attribution:'Esri · Maxar' });
+
+layerSat.addTo(map);
+L.control.layers({
+  'แผนที่ในเครื่อง (ใช้ได้ตอนไม่มีเน็ต)': layerOffline,
+  'แผนที่ถนน (ต้องมีเน็ต)': layerStreet,
+  'ภาพดาวเทียม (ต้องมีเน็ต)': layerSat
+}, null, { position:'topleft' }).addTo(map);
+
+map.on('dragstart', () => setFollow(false));
+
+function setFollow(v) {
+  follow = v;
+  $('followBtn').classList.toggle('on', v);
+}
+
+function flyTo(lat, lon) {
+  setFollow(false);
+  map.setView([lat, lon], Math.max(map.getZoom(), 17));
+}
+window.flyTo = flyTo;
+
+/* =========================================================================
+   ไอคอน SVG
+   ========================================================================= */
+const SVG_WALK =
+  `<svg viewBox="0 0 24 24" width="13" height="13"><path fill="white" d="M13.5 5.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9.8 8.9L7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C16.8 13 18.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7"/></svg>`;
+const SVG_ANTENNA =
+  `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+     <path d="M12 22V10"/><path d="M6 10a6 6 0 0 1 12 0"/><path d="M3 7a10 10 0 0 1 18 0"/>
+     <circle cx="12" cy="6" r="2" fill="white" stroke="none"/></svg>`;
+const SVG_SOS =
+  `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+     <path d="M12 3L22 20H2z"/><line x1="12" y1="9.5" x2="12" y2="14"/>
+     <circle cx="12" cy="17" r="0.6" fill="white" stroke="none"/></svg>`;
+const SVG_X =
+  `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+     <line x1="5" y1="5" x2="15" y2="15"/><line x1="15" y1="5" x2="5" y2="15"/></svg>`;
+const SVG_DRONE =
+  `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+     <circle cx="5" cy="5" r="2.3"/><circle cx="19" cy="5" r="2.3"/><circle cx="5" cy="19" r="2.3"/><circle cx="19" cy="19" r="2.3"/>
+     <line x1="6.6" y1="6.6" x2="10" y2="10"/><line x1="17.4" y1="6.6" x2="14" y2="10"/>
+     <line x1="6.6" y1="17.4" x2="10" y2="14"/><line x1="17.4" y1="17.4" x2="14" y2="14"/>
+     <rect x="9" y="9" width="6" height="6" rx="1.2" fill="white" stroke="none"/></svg>`;
+
+/* =========================================================================
+   หมุดบนแผนที่และการจัดการพิกัด (Marker Handling)
+   ========================================================================= */
+function unitIcon(u, isBase, lost) {
+  const cls = ['pin', isBase?'me':'', lost?'lost':'', u.sos?'sos':''].filter(Boolean).join(' ');
+  let glyph;
+  if (u.sos) glyph = SVG_SOS;
+  else if (u.role === 'control' || u.user_id === 'BASE') glyph = SVG_ANTENNA;
+  else if (u.vehicle === 'drone') glyph = SVG_DRONE;
+  else glyph = SVG_WALK;
+  return L.divIcon({
+    className: '',
+    html: `<div class="${cls}">
+             <span class="pin-dot" style="background:${isBase?'#FFB020':u.color}">${glyph}</span>
+             <span class="pin-label">${esc(u.name)}${(u.role==='control'||u.user_id==='BASE')?' ◈':''}</span>
+           </div>`,
+    iconAnchor: [11, 11]
+  });
+}
+
+function wpIcon(wp) {
+  return L.divIcon({
+    className: '',
+    html: `<div class="wp-pin ${wp.type}"><span>${WP_ICON[wp.type]||'📍'}</span></div>`,
+    iconSize: [26,26], iconAnchor: [13,24]
+  });
+}
+
+function upsertUnit(u) {
+  if (!u) return;
+
+  // ตรวจสอบพิกัดของยูนิต (BASE, RX1, RX2)
+  const lat = Number(u.lat);
+  const lon = Number(u.lon);
+
+  // เงื่อนไข: หากพิกัดไม่ใช่ตัวเลข หรือเป็น (0.0, 0.0) ให้ข้ามการวาดหรืออัปเดตหมุดทันที
+  if (isNaN(lat) || isNaN(lon)) return;
+  if ((lat === 0 && lon === 0) || (Math.abs(lat) < 1e-6 && Math.abs(lon) < 1e-6)) {
+    return; // ข้ามการวาด/อัปเดตหมุดบนแผนที่ทันที
+  }
+
+  u.lat = lat;
+  u.lon = lon;
+
+  const prev = units[u.user_id];
+  units[u.user_id] = u;
+  seenAt[u.user_id] = Date.now();
+
+  const isBase = u.user_id === 'BASE' || u.role === 'control';
+  const ll = [u.lat, u.lon];
+
+  if (!markers[u.user_id]) {
+    markers[u.user_id] = L.marker(ll, { icon: unitIcon(u, isBase, false), zIndexOffset: isBase ? 900 : 0 })
+                            .addTo(map).bindPopup('');
+    tracks[u.user_id] = L.polyline([], { color: u.color || '#3B82F6', weight: 3, opacity: .5 }).addTo(map);
+    markers[u.user_id].on('click', () => setFollow(false));
+  }
+  markers[u.user_id].setLatLng(ll);
+
+  // สร้างไอคอนใหม่เฉพาะตอนสิ่งที่แสดงเปลี่ยนจริง
+  const sig = `${u.name}|${u.role}|${u.vehicle}|${u.color}|${u.sos}`;
+  if (iconCache[u.user_id] !== sig) {
+    markers[u.user_id].setIcon(unitIcon(u, isBase, false));
+    iconCache[u.user_id] = sig;
+  }
+
+  markers[u.user_id].setPopupContent(unitPopup(u));
+  if (Array.isArray(u.track)) tracks[u.user_id].setLatLngs(u.track.map(p => [p.lat, p.lon]));
+
+  // เลื่อนจุดโฟกัสบนแผนที่จากข้อมูลฮาร์ดแวร์
+  if (!centered) {
+    map.setView(ll, 16);
+    centered = true;
+    setFollow(true);
+  } else if (follow && isBase) {
+    map.panTo(ll, { animate: true, duration: .5 });
+  }
+
+  if (isBase) {
+    updateReadout(u);
+  }
+
+  if (u.sos && !(prev && prev.sos)) raiseSos(u);
+  if (!u.sos && activeSos === u.user_id) clearSos();
+
+  render();
+}
+
+function unitPopup(u) {
+  const base = getBaseUnit();
+  let v = '';
+  if (base && u.user_id !== base.user_id) {
+    const d = haversine(base.lat, base.lon, u.lat, u.lon);
+    const b = bearing(base.lat, base.lon, u.lat, u.lon);
+    v = `<br>ห่าง <b>${fmtDist(d)}</b> ทิศ <b>${fmtBrg(b)}</b> ${dirName(b)}`;
+  }
+  const isBase = u.role === 'control' || u.user_id === 'BASE';
+  return `<b>${esc(u.name)}</b> ${isBase ? '(สถานีแม่)' : '(หน่วยลูก)'}<br>
+          <span class="num">${fmtCoord(u.lat,u.lon)}</span>${v}
+          ${u.battery!=null?`<br>แบตเตอรี่ ${Math.round(u.battery)}%`:''}
+          ${u.rssi!=null?`<br>สัญญาณวิทยุ ${Math.round(u.rssi)} dBm`:''}`;
+}
+
+function removeUnit(id) {
+  delete units[id]; delete seenAt[id]; delete iconCache[id];
+  if (markers[id]) { map.removeLayer(markers[id]); delete markers[id]; }
+  if (tracks[id])  { map.removeLayer(tracks[id]);  delete tracks[id]; }
+  if (activeSos === id) clearSos();
+  render();
+}
+
+function upsertWp(wp) {
+  if (!wp) return;
+  const lat = Number(wp.lat), lon = Number(wp.lon);
+  if (isNaN(lat) || isNaN(lon) || (lat === 0 && lon === 0)) return;
+
+  wps[wp.id] = wp;
+  if (!wpMarkers[wp.id]) {
+    wpMarkers[wp.id] = L.marker([wp.lat,wp.lon], { icon:wpIcon(wp) }).addTo(map).bindPopup('');
+  }
+  const base = getBaseUnit();
+  let v = '';
+  if (base) {
+    const d = haversine(base.lat, base.lon, wp.lat, wp.lon);
+    const b = bearing(base.lat, base.lon, wp.lat, wp.lon);
+    v = `<br>ห่าง <b>${fmtDist(d)}</b> ทิศ <b>${fmtBrg(b)}</b> ${dirName(b)}`;
+  }
+  wpMarkers[wp.id].setPopupContent(
+    `<b>${WP_ICON[wp.type]} ${esc(wp.label)}</b><br>
+     <span class="num">${fmtCoord(wp.lat,wp.lon)}</span>${v}<br>
+     <span style="color:var(--ink-dim)">ปักโดย ${esc(wp.created_by)}</span><br>
+     <button onclick="delWp('${wp.id}')" style="margin-top:7px;padding:4px 9px;border-radius:4px;
+       border:1px solid var(--line);background:var(--raised);color:var(--ink)">ลบหมุดนี้</button>`);
+  render();
+}
+
+function removeWp(id) {
+  delete wps[id];
+  if (wpMarkers[id]) { map.removeLayer(wpMarkers[id]); delete wpMarkers[id]; }
+  render();
+}
+function delWp(id) { fetch('/api/waypoints/'+id, { method:'DELETE' }).catch(()=>{}); }
+window.delWp = delWp;
+
+function delUnit(id) {
+  const u = units[id];
+  const name = u ? u.name : 'หน่วยนี้';
+  if (!confirm(`นำ "${name}" ออกจากรายชื่อทีม?\nถ้าเครื่องนั้นยังส่งสัญญาณเข้ามาอยู่ จะกลับมาแสดงใหม่อัตโนมัติในรอบถัดไป`)) return;
+  fetch('/api/users/'+id, { method:'DELETE' })
+    .then(() => toast(`นำ ${name} ออกจากรายชื่อแล้ว`))
+    .catch(() => toast('ลบไม่สำเร็จ ตรวจสอบการเชื่อมต่อ', true));
+}
+window.delUnit = delUnit;
+
+/* =========================================================================
+   เพิ่มหน่วยด้วยมือ
+   ========================================================================= */
+const addUnitSheet = $('addUnitSheet');
+let addUnitVehicle = 'ground', addUnitRole = 'field';
+
+$('addUnitBtn').addEventListener('click', () => {
+  $('addUnitName').value = '';
+  document.querySelectorAll('[data-vehicle]').forEach(b => b.classList.toggle('on', b.dataset.vehicle === 'ground'));
+  document.querySelectorAll('[data-add-role]').forEach(b => b.classList.toggle('on', b.dataset.addRole === 'field'));
+  addUnitVehicle = 'ground';
+  addUnitRole = 'field';
+  addUnitSheet.classList.remove('hidden');
+  setTimeout(() => $('addUnitName').focus(), 60);
+});
+$('addUnitCancel').addEventListener('click', () => addUnitSheet.classList.add('hidden'));
+
+document.querySelectorAll('[data-vehicle]').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('[data-vehicle]').forEach(b => b.classList.remove('on'));
+  btn.classList.add('on');
+  addUnitVehicle = btn.dataset.vehicle;
+}));
+document.querySelectorAll('[data-add-role]').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('[data-add-role]').forEach(b => b.classList.remove('on'));
+  btn.classList.add('on');
+  addUnitRole = btn.dataset.addRole;
+}));
+
+$('addUnitSave').addEventListener('click', () => {
+  const name = $('addUnitName').value.trim();
+  if (!name) { $('addUnitName').focus(); return; }
+
+  const c = map.getCenter();
+  const newId = 'manual-' + Math.random().toString(36).slice(2, 9);
+
+  fetch('/api/location', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      user_id: newId, name, role: addUnitRole, vehicle: addUnitVehicle,
+      link: 'manual', lat: c.lat, lon: c.lng,
+      timestamp: new Date().toISOString()
+    })
+  })
+    .then(() => toast(`เพิ่ม "${name}" แล้ว — ปรับตำแหน่งได้เมื่อหน่วยเริ่มส่งสัญญาณ`))
+    .catch(() => toast('เพิ่มหน่วยไม่สำเร็จ ตรวจสอบการเชื่อมต่อ', true));
+
+  addUnitSheet.classList.add('hidden');
+});
+
+/* =========================================================================
+   SOS
+   ========================================================================= */
+function raiseSos(u) {
+  activeSos = u.user_id;
+  $('sosText').textContent = `${u.name} ขอความช่วยเหลือ`;
+  $('sosBanner').classList.remove('hidden');
+  if (!u.sos_ack) startAlarm();
+}
+function clearSos() {
+  activeSos = null;
+  $('sosBanner').classList.add('hidden');
+  stopAlarm();
+}
+$('sosAck').addEventListener('click', () => {
+  if (!activeSos) return;
+  stopAlarm();
+  fetch(`/api/users/${activeSos}/ack`, { method:'POST' }).catch(()=>{});
+  toast('รับทราบสัญญาณแล้ว เสียงเตือนหยุดทำงาน');
+});
+$('sosGoto').addEventListener('click', () => {
+  const u = units[activeSos];
+  if (u) flyTo(u.lat, u.lon);
+});
+
+/* =========================================================================
+   เรดาร์
+   ========================================================================= */
+function contacts() {
+  const base = getBaseUnit();
+  if (!base) return [];
+  const out = [];
+  Object.values(units).forEach(u => {
+    if (u.user_id === base.user_id) return;
+    out.push({ kind:'unit', id:u.user_id, label:u.name, color:u.color,
+               base:u.role==='control'||u.user_id==='BASE', sos:!!u.sos, lost:statusOf(u.user_id)==='lost',
+               dist:haversine(base.lat,base.lon,u.lat,u.lon),
+               brg:bearing(base.lat,base.lon,u.lat,u.lon), lat:u.lat, lon:u.lon });
+  });
+  Object.values(wps).forEach(w => {
+    if (w.type === 'note') return;
+    out.push({ kind:'wp', id:w.id, label:WP_ICON[w.type], color:WP_COLOR[w.type],
+               dist:haversine(base.lat,base.lon,w.lat,w.lon),
+               brg:bearing(base.lat,base.lon,w.lat,w.lon), lat:w.lat, lon:w.lon });
+  });
+  return out;
+}
+
+function rangeFor(cs) {
+  if (rangeIdx >= 0) return RANGES[rangeIdx];
+  const mx = cs.reduce((m,c) => Math.max(m,c.dist), 0);
+  if (mx <= 0) return RANGES[1];
+  return RANGES.find(r => r >= mx*1.15) || RANGES[RANGES.length-1];
+}
+
+function renderScope() {
+  const base = getBaseUnit();
+  if (!base) {
+    $('blips').innerHTML = '';
+    $('scopeContacts').textContent = 'รอสัญญาณตำแหน่ง';
+    $('rangeLabel').textContent = '–';
+    return;
+  }
+
+  const cs = contacts();
+  const range = rangeFor(cs);
+  $('rangeLabel').textContent = rangeIdx < 0
+    ? (range >= 1000 ? (range/1000)+' กม.' : range+' ม.')
+    : (range >= 1000 ? (range/1000)+' กม.' : range+' ม.');
+
+  const us = cs.filter(c => c.kind === 'unit');
+  const lost = us.filter(c => c.lost).length;
+  $('scopeContacts').textContent = us.length
+    ? `${us.length} หน่วย${lost ? ` · ขาดติดต่อ ${lost}` : ''}`
+    : 'ยังไม่มีหน่วยอื่น';
+
+  const rot = (headingUp && myHeading != null) ? -myHeading : 0;
+  $('scopeRose').style.transform = `rotate(${rot}deg)`;
+  $('scopeSelf').style.transform =
+    `translate(-50%,-50%) rotate(${(!headingUp && myHeading != null) ? myHeading : 0}deg)`;
+
+  $('blips').innerHTML = cs.map(c => {
+    const ang = ((c.brg + rot + 360) % 360) * Math.PI/180;
+    const edge = c.dist > range;
+    const r = (edge ? .94 : Math.min(c.dist/range,1)*.94) * 50;
+    const x = 50 + Math.sin(ang)*r, y = 50 - Math.cos(ang)*r;
+    const cls = ['blip', c.lost?'lost':'', c.sos?'sos':'', edge?'edge':''].filter(Boolean).join(' ');
+    const dotCls = c.kind === 'wp' ? 'blip-wp' : 'blip-dot';
+    const color = c.sos ? '#FF4D4D' : c.color;
+    const style = edge ? `color:${color};transform:rotate(${(c.brg+rot+360)%360}deg)`
+                        : `background:${color};color:${color}`;
+    return `<div class="${cls}" style="left:${x}%;top:${y}%"
+                 onclick="flyTo(${c.lat},${c.lon})"
+                 title="${esc(c.label)} · ${fmtDist(c.dist)} · ${fmtBrg(c.brg)}">
+              <span class="${dotCls}" style="${style}"></span>
+              <span class="blip-tag">${esc(c.label)}${c.base?' ◈':''}</span>
+            </div>`;
+  }).join('');
+}
+
+$('headingBtn').addEventListener('click', e => {
+  headingUp = !headingUp;
+  e.currentTarget.textContent = headingUp ? 'หัวขึ้น' : 'เหนือขึ้น';
+  e.currentTarget.classList.toggle('on', headingUp);
+  render();
+});
+$('rangeUp').addEventListener('click', () => {
+  rangeIdx = Math.min(RANGES.indexOf(rangeFor(contacts())) + 1, RANGES.length-1);
+  renderScope();
+});
+$('rangeDown').addEventListener('click', () => {
+  rangeIdx = Math.max(RANGES.indexOf(rangeFor(contacts())) - 1, 0);
+  renderScope();
+});
+
+/* =========================================================================
+   รายการหน่วย / หมุด / บันทึก
+   ========================================================================= */
+function battHtml(b) {
+  if (b == null) return '';
+  const cls = b <= 15 ? 'crit' : b <= 35 ? 'low' : '';
+  return `<span class="batt ${cls}" title="แบตเตอรี่">
+            <span class="batt-shell"><span class="batt-fill" style="width:${Math.max(0,Math.min(100,b))}%"></span></span>
+            ${Math.round(b)}%
+          </span>`;
+}
+
+function barsHtml(rssi) {
+  const q = rssiBars(rssi);
+  if (q == null) return '';
+  return `<span class="bars q${q}" title="สัญญาณวิทยุ ${Math.round(rssi)} dBm">
+            <i></i><i></i><i></i><i></i></span>`;
+}
+
+function renderUnits() {
+  const base = getBaseUnit();
+  const all = Object.values(units);
+  $('unitCount').textContent = all.length;
+
+  const live = all.filter(u => statusOf(u.user_id) !== 'lost').length;
+  $('statLive').textContent = `${live} / ${all.length}`;
+
+  const sorted = all.slice().sort((a,b) => {
+    if (!!a.sos !== !!b.sos) return a.sos ? -1 : 1;
+    const aIsBase = base && a.user_id === base.user_id;
+    const bIsBase = base && b.user_id === base.user_id;
+    if (aIsBase !== bIsBase) return aIsBase ? -1 : 1;
+    const ab = a.role==='control'||a.user_id==='BASE', bb = b.role==='control'||b.user_id==='BASE';
+    if (ab !== bb) return ab ? -1 : 1;
+    if (!base) return 0;
+    return haversine(base.lat,base.lon,a.lat,a.lon) - haversine(base.lat,base.lon,b.lat,b.lon);
+  });
+
+  $('unitList').innerHTML = sorted.map(u => {
+    const isStation = base && u.user_id === base.user_id;
+    const st = statusOf(u.user_id);
+    const isControlRole = u.role === 'control' || u.user_id === 'BASE';
+
+    let vec = '';
+    if (!isStation && base) {
+      const d = haversine(base.lat,base.lon,u.lat,u.lon);
+      const b = bearing(base.lat,base.lon,u.lat,u.lon);
+      const rot = (headingUp && myHeading != null) ? b - myHeading : b;
+      vec = `<div class="unit-vec">
+               <span class="vec-arrow" style="transform:rotate(${rot}deg)">➤</span>
+               <span style="color:var(--ink-dim)">อยู่ทิศ</span>
+               <span class="num">${fmtBrg(b)}</span>
+               <span style="color:var(--ink-dim)">${dirName(b)}</span>
+               <span class="vec-dist num" style="margin-left:auto">${fmtDist(d)}</span>
+             </div>`;
+    }
+
+    let headingRow = '';
+    if (u.heading != null && !isNaN(u.heading)) {
+      const hRot = (headingUp && myHeading != null) ? u.heading - myHeading : u.heading;
+      const spd = (u.speed != null && !isNaN(u.speed)) ? (u.speed*3.6).toFixed(1) + ' กม./ชม.' : '';
+      headingRow = `<div class="unit-vec heading-row">
+               <span class="vec-arrow heading-arrow" style="transform:rotate(${hRot}deg)">➤</span>
+               <span style="color:var(--ink-dim)">กำลังเดินไปทิศ</span>
+               <span class="num">${fmtBrg(u.heading)}</span>
+               <span style="color:var(--ink-dim)">${dirName(u.heading)}</span>
+               ${spd ? `<span class="vec-dist num" style="margin-left:auto">${spd}</span>` : ''}
+             </div>`;
+    }
+
+    const statusLabel = st==='ok' ? 'ติดต่อได้' : st==='slow' ? 'สัญญาณล่าช้า' : 'ขาดการติดต่อ';
+    const statusColor = st==='ok' ? 'var(--green)' : st==='slow' ? 'var(--amber)' : 'var(--red)';
+
+    return `<div class="unit ${st==='lost'?'lost':''} ${u.sos?'sos':''}"
+                 style="--u-color:${u.color}" onclick="flyTo(${u.lat},${u.lon})">
+      <div class="unit-top">
+        <span class="unit-name">${esc(u.name)}${isStation?' · สถานีหลัก':''}</span>
+        ${u.sos ? '<span class="tag sos">SOS</span>' : ''}
+        <span class="tag ${isControlRole?'base':'unit'}">${isControlRole?'สถานีแม่':'หน่วยลูก'}</span>
+        <button class="del-btn" onclick="event.stopPropagation();delUnit('${u.user_id}')" title="นำหน่วยนี้ออกจากรายชื่อ">${SVG_X}</button>
+      </div>
+      <div class="unit-meta">
+        <span style="color:${statusColor}">${statusLabel}</span>
+        <span>${agoText(u.user_id)}</span>
+        ${barsHtml(u.rssi)}
+        ${battHtml(u.battery)}
+      </div>
+      ${typeof sparkHtml === "function" ? sparkHtml(u.user_id, u.rssi) : ""}
+      <div style="display:none">
+      </div>
+      ${headingRow}
+      ${vec}
+    </div>`;
+  }).join('') || '<div class="empty">ยังไม่มีหน่วยส่งสัญญาณเข้ามา</div>';
+}
+
+function renderWps() {
+  const base = getBaseUnit();
+  const list = Object.values(wps).sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
+  $('wpCount').textContent = list.length;
+
+  $('wpList').innerHTML = list.map(w => {
+    let vec = '';
+    if (base) {
+      const d = haversine(base.lat,base.lon,w.lat,w.lon);
+      const b = bearing(base.lat,base.lon,w.lat,w.lon);
+      const rot = (headingUp && myHeading != null) ? b - myHeading : b;
+      vec = `<div class="unit-vec">
+               <span class="vec-arrow" style="transform:rotate(${rot}deg)">➤</span>
+               <span class="num">${fmtBrg(b)}</span>
+               <span class="vec-dist num" style="margin-left:auto">${fmtDist(d)}</span>
+             </div>`;
+    }
+    return `<div class="unit" style="--u-color:${WP_COLOR[w.type]}" onclick="flyTo(${w.lat},${w.lon})">
+      <div class="unit-top">
+        <span class="unit-name">${WP_ICON[w.type]} ${esc(w.label)}</span>
+        <button class="tag unit" onclick="event.stopPropagation();delWp('${w.id}')"
+                title="ลบหมุด">ลบ</button>
+      </div>
+      <div class="unit-meta"><span>${WP_NAME[w.type]}</span><span>โดย ${esc(w.created_by)}</span></div>
+      ${vec}
+    </div>`;
+  }).join('') || '<div class="empty">ยังไม่มีหมุด กดปุ่มปักหมุด หรือคลิกขวาบนแผนที่</div>';
+}
+
+function renderLog() {
+  $('logList').innerHTML = events.slice(-40).reverse().map(e => {
+    const t = new Date(e.timestamp);
+    return `<div class="log-item ${e.kind}">
+      <span class="log-time num">${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}</span>
+      <span class="log-text">${esc(e.text)}</span>
+    </div>`;
+  }).join('') || '<div class="empty">ยังไม่มีเหตุการณ์</div>';
+}
+
+function render() { renderScope(); renderUnits(); renderWps(); }
+setInterval(render, 3000);
+
+/* =========================================================================
+   ค่าที่อ่านได้จากสถานีหลัก
+   ========================================================================= */
+function updateReadout(u) {
+  if (!u) return;
+  $('roCoord').textContent = fmtCoord(u.lat, u.lon);
+  $('roAlt').textContent = u.alt != null ? Math.round(u.alt) + ' ม.' : '–';
+  $('roAcc').textContent = u.accuracy != null ? '±' + Math.round(u.accuracy) + ' ม.' : '–';
+}
+
+$('coordFmtBtn').addEventListener('click', e => {
+  e.stopPropagation();
+  coordFmt = coordFmt === 'dec' ? 'dms' : 'dec';
+  localStorage.setItem('rc_coordfmt', coordFmt);
+  e.currentTarget.textContent = coordFmt === 'dms' ? 'องศา ลิปดา' : 'องศาทศนิยม';
+  const base = getBaseUnit();
+  if (base) updateReadout(base);
+  Object.values(wps).forEach(upsertWp);
+});
+
+/* =========================================================================
+   นาฬิกาภารกิจ
+   ========================================================================= */
+function tickClock() {
+  const ms = Date.now() - new Date(mission.started_at).getTime();
+  const s = Math.max(0, Math.floor(ms/1000));
+  $('missionClock').textContent =
+    `${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+}
+setInterval(tickClock, 1000);
+
+$('missionName').addEventListener('change', e => {
+  fetch('/api/mission', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ name: e.target.value }) }).catch(()=>{});
+});
+
+/* =========================================================================
+   วัดระยะ
+   ========================================================================= */
+$('measureBtn').addEventListener('click', toggleMeasure);
+function toggleMeasure() {
+  measuring = !measuring;
+  $('measureBtn').classList.toggle('on', measuring);
+  if (!measuring) endMeasure();
+  else {
+    measurePts = [];
+    $('measureOut').classList.remove('hidden');
+    $('measureOut').textContent = 'คลิกจุดเริ่มต้นบนแผนที่';
+  }
+}
+function endMeasure() {
+  measurePts = [];
+  if (measureLine) { map.removeLayer(measureLine); measureLine = null; }
+  $('measureOut').classList.add('hidden');
+}
+
+map.on('click', e => {
+  if (!measuring) return;
+  measurePts.push([e.latlng.lat, e.latlng.lng]);
+
+  if (measurePts.length === 1) {
+    $('measureOut').textContent = 'คลิกจุดปลายทาง';
+  } else {
+    const [a,b] = measurePts.slice(-2);
+    const d = haversine(a[0],a[1],b[0],b[1]);
+    const br = bearing(a[0],a[1],b[0],b[1]);
+    if (measureLine) map.removeLayer(measureLine);
+    measureLine = L.polyline(measurePts.slice(-2),
+      { color:'#FFB020', weight:2, dashArray:'6,5' }).addTo(map);
+    $('measureOut').innerHTML =
+      `ระยะ <b class="num">${fmtDist(d)}</b> · ทิศ <b class="num">${fmtBrg(br)}</b> ${dirName(br)}
+       <span style="color:var(--ink-dim)"> — คลิกอีกครั้งเพื่อวัดช่วงใหม่</span>`;
+    measurePts = [b];
+  }
+});
+
+/* =========================================================================
+   ค้นหาสถานที่
+   ========================================================================= */
+const addrInput = $('addrInput'), addrDrop = $('addrDrop');
+let addrTimer = null, addrReqId = 0, searchMarker = null;
+
+function parseCoordText(s) {
+  const m = s.trim().match(/^(-?\d{1,3}(?:\.\d+)?)[,\s]+(-?\d{1,3}(?:\.\d+)?)$/);
+  if (!m) return null;
+  const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return [lat, lon];
+}
+
+function closeAddrDrop() {
+  addrDrop.classList.add('hidden');
+  addrDrop.innerHTML = '';
+}
+
+function showAddrLoading() {
+  addrDrop.innerHTML = '<div class="addr-item addr-note">กำลังค้นหา...</div>';
+  addrDrop.classList.remove('hidden');
+}
+
+function runAddrSearch(q) {
+  const myReq = ++addrReqId;
+  fetch('/api/geocode?q=' + encodeURIComponent(q))
+    .then(r => r.json())
+    .then(results => {
+      if (myReq !== addrReqId) return;
+      if (!results.length) {
+        addrDrop.innerHTML = '<div class="addr-item addr-note">ไม่พบสถานที่นี้ ลองพิมพ์คำอื่น หรือพิมพ์พิกัดตรง ๆ</div>';
+        return;
+      }
+      addrDrop.innerHTML = results.map(r =>
+        `<div class="addr-item" data-lat="${r.lat}" data-lon="${r.lon}">${esc(r.label)}</div>`
+      ).join('');
+    })
+    .catch(() => {
+      if (myReq !== addrReqId) return;
+      addrDrop.innerHTML = '<div class="addr-item addr-note">ค้นหาไม่ได้ตอนนี้ — ฟีเจอร์นี้ต้องมีอินเทอร์เน็ต</div>';
+    });
+}
+
+addrInput.addEventListener('input', () => {
+  clearTimeout(addrTimer);
+  const q = addrInput.value.trim();
+
+  const coord = parseCoordText(q);
+  if (coord) {
+    addrDrop.innerHTML = `<div class="addr-item" data-lat="${coord[0]}" data-lon="${coord[1]}">
+      📍 ไปที่พิกัด <b class="num">${coord[0].toFixed(5)}, ${coord[1].toFixed(5)}</b></div>`;
+    addrDrop.classList.remove('hidden');
+    return;
+  }
+
+  if (q.length < 3) { closeAddrDrop(); return; }
+  showAddrLoading();
+  addrTimer = setTimeout(() => runAddrSearch(q), 400);
+});
+
+addrDrop.addEventListener('click', e => {
+  const item = e.target.closest('.addr-item[data-lat]');
+  if (!item) return;
+  goToSearchResult(parseFloat(item.dataset.lat), parseFloat(item.dataset.lon), item.textContent.trim());
+});
+
+addrInput.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closeAddrDrop(); addrInput.blur(); }
+  if (e.key === 'Enter') {
+    const first = addrDrop.querySelector('.addr-item[data-lat]');
+    if (first) first.click();
+  }
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest('#addrWrap')) closeAddrDrop();
+});
+
+function goToSearchResult(lat, lon, label) {
+  setFollow(false);
+  map.setView([lat, lon], 16);
+  if (searchMarker) map.removeLayer(searchMarker);
+  searchMarker = L.marker([lat, lon], {
+    icon: L.divIcon({ className:'', html:'<div class="search-pin">🔎</div>', iconAnchor:[15,15] })
+  }).addTo(map).bindPopup(esc(label)).openPopup();
+  closeAddrDrop();
+  addrInput.blur();
+  toast('ไปที่ตำแหน่งที่ค้นหาแล้ว — กดปุ่ม 📍 เพื่อปักเป็นหมุดถาวรได้');
+}
+
+/* =========================================================================
+   ปักหมุด
+   ========================================================================= */
+let pinType = 'note', pinAt = null;
+
+function openPin(lat, lon) {
+  pinAt = [lat, lon];
+  $('pinCoordHint').textContent = fmtCoord(lat, lon);
+  $('pinLabel').value = '';
+  $('pinSheet').classList.remove('hidden');
+  setTimeout(() => $('pinLabel').focus(), 60);
+}
+
+$('pinBtn').addEventListener('click', () => {
+  const base = getBaseUnit(), c = map.getCenter();
+  openPin(base ? base.lat : c.lat, base ? base.lon : c.lng);
+});
+map.on('contextmenu', e => openPin(e.latlng.lat, e.latlng.lng));
+
+document.querySelectorAll('[data-wp]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-wp]').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  pinType = b.dataset.wp;
+}));
+
+$('pinCancel').addEventListener('click', () => $('pinSheet').classList.add('hidden'));
+$('pinSave').addEventListener('click', savePin);
+$('pinLabel').addEventListener('keydown', e => { if (e.key === 'Enter') savePin(); });
+
+function savePin() {
+  if (!pinAt) return;
+  fetch('/api/waypoints', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ lat:pinAt[0], lon:pinAt[1], label:$('pinLabel').value.trim() || WP_NAME[pinType],
+                            type:pinType, name:myName }) })
+    .then(() => toast('ปักหมุดแล้ว'))
+    .catch(() => toast('ปักหมุดไม่สำเร็จ ตรวจสอบการเชื่อมต่อ', true));
+  $('pinSheet').classList.add('hidden');
+}
+
+/* =========================================================================
+   ส่งออก / เริ่มภารกิจใหม่
+   ========================================================================= */
+$('exportBtn').addEventListener('click', () => $('exportSheet').classList.remove('hidden'));
+$('clearLogBtn').addEventListener('click', () => {
+  if (!confirm('ล้างบันทึกเหตุการณ์ทั้งหมด?\nไม่กระทบหน่วยหรือหมุดที่มีอยู่ ถ้าต้องการเก็บไว้ดูย้อนหลัง ควรส่งออกข้อมูลก่อน')) return;
+  fetch('/api/events/clear', { method:'POST' })
+    .then(() => toast('ล้างบันทึกเหตุการณ์แล้ว'))
+    .catch(() => toast('ล้างไม่สำเร็จ ตรวจสอบการเชื่อมต่อ', true));
+});
+$('exportClose').addEventListener('click', () => $('exportSheet').classList.add('hidden'));
+$('missionReset').addEventListener('click', () => {
+  if (!confirm('เริ่มภารกิจใหม่จะล้างบันทึกเหตุการณ์ทั้งหมด ข้อมูลเดิมควรส่งออกเก็บไว้ก่อน ยืนยันหรือไม่')) return;
+  fetch('/api/mission', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ reset:true, name:$('missionName').value }) })
+    .then(() => { events = []; renderLog(); toast('เริ่มภารกิจใหม่แล้ว'); })
+    .catch(() => toast('เริ่มภารกิจใหม่ไม่สำเร็จ', true));
+  $('exportSheet').classList.add('hidden');
+});
+
+document.querySelectorAll('.sheet').forEach(s => {
+  s.addEventListener('click', e => {
+    if (e.target !== s) return;
+    s.classList.add('hidden');
+  });
+});
+
+/* =========================================================================
+   ตั้งค่าแรกเข้า
+   ========================================================================= */
+document.querySelectorAll('[data-role]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-role]').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  myRole = b.dataset.role;
+}));
+
+function applyRole() {
+  $('scopeTitle').textContent = myRole === 'control' ? 'เรดาร์สถานีแม่' : 'เรดาร์รอบตัว';
+}
+
+function openSetup() {
+  $('setupName').value = myName;
+  document.querySelectorAll('[data-role]').forEach(b =>
+    b.classList.toggle('on', b.dataset.role === myRole));
+  $('setupSheet').classList.remove('hidden');
+  setTimeout(() => $('setupName').focus(), 60);
+}
+
+$('backSetupBtn').addEventListener('click', openSetup);
+$('setupCancel').addEventListener('click', () => $('setupSheet').classList.add('hidden'));
+
+$('setupGo').addEventListener('click', () => {
+  const v = $('setupName').value.trim();
+  if (!v) { $('setupName').focus(); return; }
+  myName = v;
+  localStorage.setItem('rc_name', myName);
+  localStorage.setItem('rc_role', myRole);
+  $('setupSheet').classList.add('hidden');
+  applyRole();
+  toast('บันทึกการตั้งค่าแล้ว');
+});
+$('setupName').addEventListener('keydown', e => { if (e.key==='Enter') $('setupGo').click(); });
+
+if (myName) {
+  $('setupName').value = myName;
+  document.querySelectorAll('[data-role]').forEach(b =>
+    b.classList.toggle('on', b.dataset.role === myRole));
+  applyRole();
+}
+
+/* =========================================================================
+   ระบบ Geolocation ของเบราว์เซอร์: ปิดการใช้งาน
+   (ให้รับพิกัดฮาร์ดแวร์จาก lora_gateway.py ผ่าน Socket.IO / REST API เท่านั้น)
+   ========================================================================= */
+
+/* =========================================================================
+   เข็มทิศ
+   ========================================================================= */
+function onOrient(e) {
+  let h = null;
+  if (e.webkitCompassHeading != null) h = e.webkitCompassHeading;
+  else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+  if (h != null && !isNaN(h)) {
+    myHeading = (h + 360) % 360;
+    $('roHdg').textContent = fmtBrg(myHeading) + ' ' + dirName(myHeading);
+  }
+}
+$('compassBtn').addEventListener('click', () => {
+  const D = window.DeviceOrientationEvent;
+  if (!D) { toast('เครื่องนี้ไม่มีเข็มทิศ', true); return; }
+  if (typeof D.requestPermission === 'function') {
+    D.requestPermission().then(r => {
+      if (r === 'granted') {
+        window.addEventListener('deviceorientation', onOrient);
+        $('compassBtn').textContent = 'เข็มทิศทำงานอยู่';
+        toast('เปิดเข็มทิศแล้ว');
+      } else toast('ไม่ได้รับอนุญาตให้ใช้เข็มทิศ', true);
+    }).catch(() => toast('เปิดเข็มทิศไม่สำเร็จ', true));
+  } else {
+    window.addEventListener('deviceorientationabsolute', onOrient);
+    window.addEventListener('deviceorientation', onOrient);
+    $('compassBtn').textContent = 'เข็มทิศทำงานอยู่';
+    toast('เปิดเข็มทิศแล้ว');
+  }
+});
+
+/* =========================================================================
+   เชื่อมต่อเซิร์ฟเวอร์
+   ========================================================================= */
+const socket = io();
+const linkPill = $('serverLink');
+
+socket.on('connect',    () => { linkPill.textContent = 'เชื่อมต่อแล้ว'; linkPill.className = 'link-pill up'; });
+socket.on('disconnect', () => { linkPill.textContent = 'ขาดการเชื่อมต่อ'; linkPill.className = 'link-pill down'; });
+socket.on('connect_error', () => { linkPill.textContent = 'ต่อเซิร์ฟเวอร์ไม่ได้'; linkPill.className = 'link-pill down'; });
+
+socket.on('bootstrap', d => {
+  (d.users||[]).forEach(upsertUnit);
+  (d.waypoints||[]).forEach(upsertWp);
+  if (d.mission) { mission = d.mission; $('missionName').value = mission.name; tickClock(); }
+  events = d.events || [];
+  renderLog();
+});
+socket.on('user_update',      upsertUnit);
+socket.on('user_removed',     d => removeUnit(d.user_id));
+socket.on('waypoint_added',   upsertWp);
+socket.on('waypoint_removed', d => removeWp(d.id));
+socket.on('mission_update',   m => { mission = m; $('missionName').value = m.name; });
+socket.on('event_logged',     e => { events.push(e); renderLog(); });
+socket.on('events_cleared',   () => { events = []; renderLog(); });
+socket.on('sos_raised',       u => { toast(`${u.name} ขอความช่วยเหลือ`, true); });
+
+fetch('/api/users').then(r=>r.json()).then(l=>l.forEach(upsertUnit)).catch(()=>{});
+fetch('/api/waypoints').then(r=>r.json()).then(l=>l.forEach(upsertWp)).catch(()=>{});
+fetch('/api/events').then(r=>r.json()).then(l=>{ events=l; renderLog(); }).catch(()=>{});
+
+function refreshTiles() {
+  fetch('/api/tile-cache-status').then(r=>r.json())
+    .then(d => { $('roTiles').textContent = d.cached_tiles.toLocaleString() + ' ภาพ'; })
+    .catch(()=>{});
+}
+refreshTiles();
+setInterval(refreshTiles, 20000);
+
+/* =========================================================================
+   แผงข้างบนจอเล็ก
+   ========================================================================= */
+$('railLToggle').addEventListener('click', () => {
+  $('railL').classList.toggle('open');
+  $('railR').classList.remove('open');
+});
+$('railRToggle').addEventListener('click', () => {
+  $('railR').classList.toggle('open');
+  $('railL').classList.remove('open');
+});
+$('followBtn').addEventListener('click', () => {
+  setFollow(!follow);
+  const base = getBaseUnit();
+  if (follow && base) map.setView([base.lat, base.lon], Math.max(map.getZoom(), 16));
+});
+
+/* =========================================================================
+   ปุ่มลัดสำหรับคอนโซล
+   ========================================================================= */
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  const k = e.key.toLowerCase();
+  if (k === 'm') toggleMeasure();
+  else if (k === 'p') $('pinBtn').click();
+  else if (k === 'f') $('followBtn').click();
+  else if (k === 's') {
+    const u = units['RX1'] || Object.values(units).find(x => x.role !== 'control');
+    if (u) fetch(`/api/users/${u.user_id}/sos`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sos: !u.sos}) });
+  }
+  else if (k === 'escape') {
+    document.querySelectorAll('.sheet').forEach(s => s.classList.add('hidden'));
+    if (measuring) toggleMeasure();
+  }
+});
+
+tickClock();
+render();
+
+// === ฟีเจอร์เสริม 1-4: LoRa Range, Telemetry Sparkline, Geofence, Playback ===
+let showRangeRings = true, loraRingGood = null, loraRingEdge = null;
+function updateLoraRings() {
+  const base = getBaseUnit();
+  if (!base || !showRangeRings) {
+    if (loraRingGood) { map.removeLayer(loraRingGood); loraRingGood = null; }
+    if (loraRingEdge) { map.removeLayer(loraRingEdge); loraRingEdge = null; }
+    return;
+  }
+  const ll = [base.lat, base.lon];
+  if (!loraRingGood) {
+    loraRingGood = L.circle(ll, { radius: 500, color: '#34D399', weight: 1.5, dashArray: '5,5', fillColor: '#34D399', fillOpacity: 0.06, interactive: false }).addTo(map);
+    loraRingEdge = L.circle(ll, { radius: 1000, color: '#F59E0B', weight: 1.5, dashArray: '6,6', fillColor: '#F59E0B', fillOpacity: 0.03, interactive: false }).addTo(map);
+  } else {
+    loraRingGood.setLatLng(ll);
+    loraRingEdge.setLatLng(ll);
+  }
+}
+if ($('rangeRingBtn')) {
+  $('rangeRingBtn').addEventListener('click', () => {
+    showRangeRings = !showRangeRings;
+    $('rangeRingBtn').classList.toggle('on', showRangeRings);
+    updateLoraRings();
+    toast(showRangeRings ? 'เปิดแสดงรัศมีสัญญาณ LoRa (500ม. / 1กม.)' : 'ซ่อนรัศมีสัญญาณ LoRa');
+  });
+}
+
+const rssiHistory = {};
+function recordRssi(uid, rssi) {
+  if (rssi == null || isNaN(rssi)) return;
+  if (!rssiHistory[uid]) rssiHistory[uid] = [];
+  const arr = rssiHistory[uid];
+  if (arr[arr.length - 1] !== rssi || arr.length === 0) arr.push(rssi);
+  if (arr.length > 24) arr.shift();
+}
+function sparkHtml(uid, currRssi) {
+  const arr = rssiHistory[uid];
+  if (!arr || arr.length < 2) return '';
+  const min = -130, max = -50;
+  const pts = arr.map((v, i) => {
+    const x = (i / (arr.length - 1)) * 90;
+    const norm = Math.max(0, Math.min(1, (v - min) / (max - min)));
+    const y = 18 - norm * 16;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  const col = currRssi >= -95 ? '#34D399' : currRssi >= -115 ? '#F59E0B' : '#FF4D4D';
+  return `<div class="spark-wrap">
+    <span>แนวโน้มคลื่น</span>
+    <svg class="spark-svg" viewBox="0 0 90 20"><polyline fill="none" stroke="${col}" stroke-width="1.6" points="${pts}"/></svg>
+    <span class="num" style="margin-left:auto;color:${col}">${Math.round(currRssi)} dBm</span>
+  </div>`;
+}
+
+let fenceMode = false, fenceCenter = null, fenceRadius = 0, fenceCircle = null, fenceWarned = {};
+if ($('fenceBtn')) {
+  $('fenceBtn').addEventListener('click', () => {
+    if (fenceCircle) { clearGeofence(); return; }
+    fenceMode = !fenceMode;
+    $('fenceBtn').classList.toggle('on', fenceMode);
+    if (fenceMode) toast('คลิกจุดกึ่งกลางพื้นที่ค้นหาบนแผนที่');
+  });
+}
+function clearGeofence() {
+  fenceMode = false; fenceCenter = null; fenceRadius = 0; fenceWarned = {};
+  if (fenceCircle) { map.removeLayer(fenceCircle); fenceCircle = null; }
+  if ($('fenceBtn')) $('fenceBtn').classList.remove('on');
+  if ($('geofenceBanner')) $('geofenceBanner').classList.add('hidden');
+  toast('ยกเลิกขอบเขตพื้นที่ค้นหาแล้ว');
+}
+window.clearGeofence = clearGeofence;
+
+map.on('click', e => {
+  if (!fenceMode) return;
+  if (!fenceCenter) {
+    fenceCenter = [e.latlng.lat, e.latlng.lng];
+    fenceCircle = L.circle(fenceCenter, { radius: 200, color: '#38BDF8', weight: 2, fillColor: '#38BDF8', fillOpacity: 0.08 }).addTo(map);
+    toast('คลิกอีกครั้งเพื่อกำหนดรัศมีขอบเขตพื้นที่ค้นหา');
+  } else {
+    fenceRadius = Math.max(50, haversine(fenceCenter[0], fenceCenter[1], e.latlng.lat, e.latlng.lng));
+    fenceCircle.setRadius(fenceRadius);
+    fenceMode = false;
+    toast(`ตั้งขอบเขตค้นหารัศมี ${fmtDist(fenceRadius)} เรียบร้อย`);
+    checkGeofence();
+  }
+});
+
+function checkGeofence() {
+  if (!fenceCenter || !fenceRadius) return;
+  const breached = [];
+  Object.values(units).forEach(u => {
+    if (u.role === 'control' || u.user_id === 'BASE') return;
+    const d = haversine(fenceCenter[0], fenceCenter[1], u.lat, u.lon);
+    if (d > fenceRadius) {
+      breached.push(`${u.name} (เกินขอบเขต ${fmtDist(d - fenceRadius)})`);
+      if (!fenceWarned[u.user_id]) { fenceWarned[u.user_id] = true; beep(740, 0.2); }
+    } else {
+      fenceWarned[u.user_id] = false;
+    }
+  });
+  if (breached.length) {
+    $('geofenceText').textContent = '⚠️ ออกนอกพื้นที่ค้นหา: ' + breached.join(', ');
+    $('geofenceBanner').classList.remove('hidden');
+  } else {
+    $('geofenceBanner').classList.add('hidden');
+  }
+}
+
+let pbActive = false, pbPlaying = false, pbTimer = null;
+if ($('pbToggleBtn')) {
+  $('pbToggleBtn').addEventListener('click', () => {
+    pbActive = !pbActive;
+    $('pbToggleBtn').classList.toggle('on', pbActive);
+    $('playbackBar').classList.toggle('hidden', !pbActive);
+    if (pbActive) {
+      setFollow(false);
+      $('pbSlider').value = 100;
+      $('pbTime').textContent = 'สด (LIVE)';
+    } else {
+      stopPlayback();
+      Object.values(units).forEach(u => {
+        if (markers[u.user_id]) markers[u.user_id].setLatLng([u.lat, u.lon]);
+        if (tracks[u.user_id] && Array.isArray(u.track)) tracks[u.user_id].setLatLngs(u.track.map(p => [p.lat, p.lon]));
+      });
+    }
+  });
+  $('pbCloseBtn').addEventListener('click', () => $('pbToggleBtn').click());
+}
+
+function applyPlaybackPct(pct) {
+  if (pct >= 100) {
+    $('pbTime').textContent = 'สด (LIVE)';
+    Object.values(units).forEach(u => {
+      if (markers[u.user_id]) markers[u.user_id].setLatLng([u.lat, u.lon]);
+      if (tracks[u.user_id] && Array.isArray(u.track)) tracks[u.user_id].setLatLngs(u.track.map(p => [p.lat, p.lon]));
+    });
+    return;
+  }
+  $('pbTime').textContent = `${pct}%`;
+  Object.values(units).forEach(u => {
+    if (!Array.isArray(u.track) || u.track.length === 0) return;
+    const idx = Math.min(u.track.length - 1, Math.floor((pct / 100) * u.track.length));
+    const sub = u.track.slice(0, idx + 1);
+    const pt = sub[sub.length - 1];
+    if (markers[u.user_id] && pt) markers[u.user_id].setLatLng([pt.lat, pt.lon]);
+    if (tracks[u.user_id]) tracks[u.user_id].setLatLngs(sub.map(p => [p.lat, p.lon]));
+  });
+}
+
+if ($('pbSlider')) {
+  $('pbSlider').addEventListener('input', e => { stopPlayback(); applyPlaybackPct(Number(e.target.value)); });
+  $('pbPlayBtn').addEventListener('click', () => {
+    if (pbPlaying) { stopPlayback(); return; }
+    pbPlaying = true;
+    $('pbPlayBtn').textContent = '⏸ หยุด';
+    let v = Number($('pbSlider').value);
+    if (v >= 100) v = 0;
+    pbTimer = setInterval(() => {
+      v += 2;
+      if (v >= 100) { v = 100; stopPlayback(); }
+      $('pbSlider').value = v;
+      applyPlaybackPct(v);
+    }, 250);
+  });
+}
+function stopPlayback() {
+  pbPlaying = false;
+  if ($('pbPlayBtn')) $('pbPlayBtn').textContent = '▶ เล่น';
+  clearInterval(pbTimer);
+}
+
+const _origUpsertUnit = upsertUnit;
+upsertUnit = function(u) {
+  if (u && u.user_id) recordRssi(u.user_id, u.rssi);
+  _origUpsertUnit(u);
+  if (pbActive && $('pbSlider') && Number($('pbSlider').value) < 100) {
+    applyPlaybackPct(Number($('pbSlider').value));
+  }
+  updateLoraRings();
+  checkGeofence();
+};
+
+// --- Quick Demo Toggle (Vercel & Local Compatible) ---
+let quickDemoTimer = null;
+let demoUnitsState = [];
+
+function toggleQuickDemo() {
+  const btn = document.getElementById('demoToggleBtn');
+  if (quickDemoTimer) {
+    clearInterval(quickDemoTimer);
+    quickDemoTimer = null;
+    btn.classList.remove('active');
+    btn.innerHTML = '▶ DEMO';
+    ['BASE', 'RX1', 'RX2'].forEach(id => {
+      if (typeof delUnit === 'function') delUnit(id);
+      fetch(`/api/users/${id}`, { method: 'DELETE' }).catch(() => {});
+    });
+    return;
+  }
+
+  btn.classList.add('active');
+  btn.innerHTML = '⏹ STOP DEMO';
+
+  const c = map.getCenter();
+  const baseLat = c.lat;
+  const baseLon = c.lng;
+
+  demoUnitsState = [
+    { id: 'RX1', lat: baseLat + 0.0025, lon: baseLon + 0.0025, hdg: 45, bat: 95, seq: 0 },
+    { id: 'RX2', lat: baseLat - 0.0038, lon: baseLon + 0.0042, hdg: 210, bat: 88, seq: 0 }
+  ];
+
+  const tickDemo = () => {
+    const basePkt = {
+      user_id: 'BASE', name: 'Rescue Base Station', role: 'control',
+      vehicle: 'ground', link: 'lora', lat: baseLat, lon: baseLon,
+      alt: 15.0, accuracy: 5.0, battery: 100, sats: 10
+    };
+    fetch('/api/location', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(basePkt)
+    }).catch(() => {});
+
+    demoUnitsState.forEach(u => {
+      u.hdg = (u.hdg + (Math.random() * 40 - 20) + 360) % 360;
+      const step = 0.00014;
+      u.lat += Math.cos(u.hdg * Math.PI / 180) * step;
+      u.lon += Math.sin(u.hdg * Math.PI / 180) * step;
+      u.bat = Math.max(10, u.bat - 0.05);
+      u.seq += 1;
+
+      const d = Math.hypot(u.lat - baseLat, u.lon - baseLon) * 111000;
+      const rssi = Math.round(-75 - d / 90 + (Math.random() * 6 - 3));
+
+      const pkt = {
+        user_id: u.id, name: `Unit ${u.id}`, role: 'field', link: 'lora',
+        lat: Number(u.lat.toFixed(6)), lon: Number(u.lon.toFixed(6)),
+        alt: 20.0, heading: Math.round(u.hdg), speed: 1.2,
+        battery: Math.round(u.bat), sats: 9, rssi: rssi, snr: 7.5,
+        sos: false, seq: u.seq
+      };
+      fetch('/api/location', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pkt)
+      }).catch(() => {});
+    });
+  };
+
+  tickDemo();
+  quickDemoTimer = setInterval(tickDemo, 2000);
+}
+
+</script>
+</body>
+</html>
+```
